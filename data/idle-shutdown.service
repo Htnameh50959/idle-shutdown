@@ -1,0 +1,13 @@
+[Unit]
+Description=Power off the computer after it has been idle for a while
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/idle-shutdown/idle_shutdown.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=graphical-session.target
