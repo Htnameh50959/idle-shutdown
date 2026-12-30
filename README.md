@@ -18,16 +18,16 @@ Turns the computer off when nobody has used it for **10 minutes**.
 | | Linux | Windows | Phone |
 |---|---|---|---|
 | Needs | systemd, Python 3, and GNOME or GleamOS (or another X11 desktop with `xprintidle`) | not available | not available |
-| Download | [idle-shutdown-1.1.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.1.0/idle-shutdown-1.1.0.tar.gz) | | |
+| Download | [idle-shutdown-1.2.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.2.0/idle-shutdown-1.2.0.tar.gz) | | |
 
 ### Linux
 
-1. Download **[idle-shutdown-1.1.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.1.0/idle-shutdown-1.1.0.tar.gz)**.
+1. Download **[idle-shutdown-1.2.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.2.0/idle-shutdown-1.2.0.tar.gz)**.
 2. Open a terminal in the folder it's in and run, without `sudo`:
 
    ```bash
-   tar xf idle-shutdown-1.1.0.tar.gz
-   cd idle-shutdown-1.1.0
+   tar xf idle-shutdown-1.2.0.tar.gz
+   cd idle-shutdown-1.2.0
    ./install.sh
    ```
 3. Optional: use a different time on the lock screen, here 5 minutes:
@@ -82,7 +82,7 @@ The computer shuts down with the lid open or closed, each with its own time:
 | Open | 10 minutes without keyboard or mouse input, also on the lock screen | 1 minute before | `idle_minutes` in the [settings](#settings) |
 | Closed | 10 minutes closed | none | `idle-shutdown --lid-minutes 5` |
 
-This is newer than the 1.1.0 download. Until the next release, [install from a clone](#install-from-a-clone).
+This needs version 1.2.0 or newer.
 
 Open the lid before the time is up to cancel.
 Change the time in a terminal, as often as you like; it's saved and applied right away:
@@ -139,7 +139,7 @@ Then leave the mouse and keyboard alone for 30 seconds.
 
 The installer puts that file there, so you can delete the download folder. If it's missing
 (installed with 1.0.0), run `./uninstall.sh` from the download folder, or download
-[uninstall.sh](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.1.0/uninstall.sh)
+[uninstall.sh](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.2.0/uninstall.sh)
 and run `bash uninstall.sh`.
 
 ## How it works
@@ -163,7 +163,7 @@ The service then logs an error and shows a notification instead of shutting down
 
 ## What's new
 
-### Unreleased
+### 1.2.0
 
 - Turns the computer off when the lid stays closed for 10 minutes: `idle-shutdown --lid-minutes 5`
   changes the time, `off` leaves the lid to the system.
