@@ -11,7 +11,35 @@ Turns the computer off when nobody has used it for **10 minutes**.
 > only chance to stop it. Music players usually don't register an idle inhibitor, so
 > **playing audio alone won't keep the computer on**. Videos in a browser normally do.
 
-## Install
+## Setup
+
+| | Linux | Windows | Phone |
+|---|---|---|---|
+| Needs | systemd, Python 3, and GNOME (or another X11 desktop with `xprintidle`) | not available | not available |
+| Download | [idle-shutdown-1.0.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.0.0/idle-shutdown-1.0.0.tar.gz) | | |
+
+### Linux
+
+1. Download **[idle-shutdown-1.0.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.0.0/idle-shutdown-1.0.0.tar.gz)**.
+2. Open a terminal in the folder it's in and run, without `sudo`:
+
+   ```bash
+   tar xf idle-shutdown-1.0.0.tar.gz
+   cd idle-shutdown-1.0.0
+   ./install.sh
+   ```
+3. Check it with `idle-shutdown --status`. If the command isn't found, log out and back in once.
+
+* **Change the time or action:** see [Settings](#settings).
+* **Update:** unpack the newer version and run its `./install.sh`. Your settings stay.
+* **Remove:** `./uninstall.sh`
+* On Wayland desktops other than GNOME (GleamOS, KDE) it can't tell how long the computer was idle, so it never shuts down there.
+
+### Windows
+
+There is no Windows version. Windows has its own setting for sleep: **Settings → System → Power**.
+
+## Install from a clone
 
 ```bash
 cd idle-shutdown
