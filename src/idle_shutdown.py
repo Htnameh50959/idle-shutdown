@@ -6,12 +6,15 @@ idle time from GNOME (Mutter's IdleMonitor), from Wayland desktops that offer
 ext-idle-notify (GleamOS), or from xprintidle on X11.  It shows a warning notification shortly before the limit, and powers off through
 logind once the limit is reached.  Nothing happens while an app is blocking
 idle (a video playing, a presentation, `systemd-inhibit --what=idle ...`).
+It also powers off once the laptop's lid has been closed for a while, whether
+or not an app blocks idle.
 """
 
 import argparse
 import configparser
 import os
 import re
+import select
 import shutil
 import socket
 import struct
@@ -28,6 +31,7 @@ DEFAULTS = {
     "warn_seconds": "60",
     "respect_inhibitors": "true",
     "action": "poweroff",
+    "lid_minutes": "10",  # "off" = leave the lid to the system
     "dry_run": "false",
 }
 
@@ -256,6 +260,177 @@ def do_action(action):
                  f"org.freedesktop.login1.Manager.{method}", "false") is not None
 
 
+# --------------------------------------------------------------- laptop lid
+
+LID_LOCK_NAME = "Idle Shutdown"
+lid_countdown = threading.Event()  # set while the lid's time counts instead of the idle time
+
+
+def lid_state():
+    """(lid closed, docked or external monitor connected); None = unknown."""
+    out = gdbus("system", "org.freedesktop.login1", "/org/freedesktop/login1",
+                "org.freedesktop.DBus.Properties.GetAll", "org.freedesktop.login1.Manager")
+    found = dict(re.findall(r"'(LidClosed|Docked)': <(true|false)>", out or ""))
+    return tuple({"true": True, "false": False}.get(found.get(k)) for k in ("LidClosed", "Docked"))
+
+
+def desktop_handles_lid():
+    """True if another program (GleamOS, KDE, ...) took over the lid from logind.
+
+    logind won't suspend then, so it has to be asked to.
+    """
+    out = gdbus("system", "org.freedesktop.login1", "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager.ListInhibitors")
+    return any("handle-lid-switch" in what.split(":") and who != LID_LOCK_NAME
+               for what, who in re.findall(r"\('([^']*)', '([^']*)'", out or ""))
+
+
+class Lock:
+    """An inhibitor from logind (or GNOME's session manager), for as long as it is held."""
+
+    def __init__(self, what, gnome=False):
+        self.what = what
+        why = "Turns off by itself when the lid stays closed"
+        # cat ends when our end of the pipe closes, so the lock can't outlive us.
+        self.cmd = (["gnome-session-inhibit", "--app-id", LID_LOCK_NAME, "--reason", why,
+                     "--inhibit", what, "cat"] if gnome else
+                    ["systemd-inhibit", f"--what={what}", "--mode=block",
+                     f"--who={LID_LOCK_NAME}", f"--why={why}", "cat"])
+        self.proc = None
+        self.retry_at = 0.0
+
+    def hold(self):
+        if self.proc and self.proc.poll() is None:
+            return
+        if self.proc:
+            log(f"WARNING: lost the {self.what} lock; the system may suspend when the lid closes")
+            self.release()
+            self.retry_at = time.monotonic() + 30
+        if time.monotonic() < self.retry_at:
+            return
+        try:
+            self.proc = subprocess.Popen(
+                self.cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            log(f"WARNING: cannot take the {self.what} lock: {e}")
+            self.retry_at = time.monotonic() + 300
+
+    def release(self):
+        if self.proc:
+            self.proc.stdin.close()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.proc = None
+
+
+class LidTrigger:
+    """Decides when the lid has been closed for long enough."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.armed = False  # only after the lid was seen open, so never right after a login
+        self.closed_at = None
+
+    def update(self, closed, docked, now):
+        """Return True once, when it is time to act."""
+        if closed is None:
+            return False
+        if not closed:
+            self.armed = True
+        if not closed or docked:  # with an external monitor the laptop is still in use
+            if self.closed_at is not None:
+                log("lid opened or external monitor connected - lid countdown cancelled")
+            self.closed_at = None
+            return False
+        if not self.armed:
+            return False
+        if self.closed_at is None:
+            self.closed_at = now
+            log(f"lid closed: acting in {fmt(self.limit)} unless it is opened")
+        if now - self.closed_at < self.limit:
+            return False
+        self.armed = False
+        self.closed_at = None
+        return True
+
+
+class LidMonitor:
+    """Wakes up when logind reports a change, so nothing has to poll an open lid."""
+
+    def __init__(self):
+        self.proc = None
+
+    def wait(self, timeout):
+        if self.proc is None:
+            try:
+                self.proc = subprocess.Popen(
+                    ["gdbus", "monitor", "--system", "--dest", "org.freedesktop.login1",
+                     "--object-path", "/org/freedesktop/login1"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError:
+                time.sleep(min(timeout, 2.0))
+                return
+        fd = self.proc.stdout.fileno()
+        if select.select([fd], [], [], timeout)[0] and not os.read(fd, 65536):
+            self.proc.stdout.close()  # it ended; start a new one next time
+            self.proc.wait()
+            self.proc = None
+            time.sleep(1)
+
+
+def release_all(locks):
+    for lock in locks:
+        lock.release()
+
+
+def watch_lid(action, limit, dry_run):
+    """Run the action once the lid has been closed for limit seconds.  Never returns."""
+    lid_lock = Lock("handle-lid-switch")  # logind must not suspend when the lid closes
+    awake = [Lock("sleep")]  # nor may the desktop, but only while the lid is closed
+    if "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "") and shutil.which("gnome-session-inhibit"):
+        awake.append(Lock("suspend", gnome=True))  # GNOME's automatic suspend ignores logind's
+    trigger, monitor = LidTrigger(limit), LidMonitor()
+    while True:
+        closed, docked = lid_state()
+        act = trigger.update(closed, docked, time.monotonic())
+        if trigger.closed_at is not None:
+            lid_countdown.set()
+        elif not act:
+            lid_countdown.clear()
+        if act:
+            if dry_run:
+                log(f"DRY RUN: lid closed for {fmt(limit)} - would {action} now")
+                done = True
+            else:
+                log(f"lid closed for {fmt(limit)} - running {action}")
+                if action != "poweroff":
+                    release_all(awake)  # it would block our own request as well
+                done = do_action(action)
+            if dry_run or not done or action != "poweroff":
+                release_all(awake)
+                lid_lock.release()  # logind now suspends if the lid is still closed
+            if not done:
+                log(f"ERROR: logind refused to {action} (logind says: {can_do(action)}); suspending instead")
+                # Never keep running in a closed bag.
+                if desktop_handles_lid() and not do_action("suspend"):
+                    log("ERROR: logind refused to suspend as well")
+        elif trigger.closed_at is not None:
+            lid_lock.hold()
+            for lock in awake:
+                lock.hold()
+        elif trigger.armed:
+            lid_lock.hold()
+            release_all(awake)
+        timeout = 30.0
+        if closed and trigger.armed:  # Docked has no change signal, so look now and then
+            left = limit if trigger.closed_at is None else trigger.closed_at + limit - time.monotonic()
+            timeout = min(max(left, 0.1), 5.0)
+        monitor.wait(timeout)
+
+
 # --------------------------------------------------------------------- main
 
 def load_config(path):
@@ -268,12 +443,14 @@ def load_config(path):
         sys.exit(f"config: action must be one of {', '.join(ACTIONS)}, got {action!r}")
     idle = sec.getfloat("idle_minutes") * 60
     lock = sec.get("lock_idle_minutes").strip()
+    lid = sec.get("lid_minutes").strip().lower()
     return {
         "idle": idle,
         "lock_idle": float(lock) * 60 if lock else None,
         "warn": sec.getfloat("warn_seconds"),
         "respect_inhibitors": sec.getboolean("respect_inhibitors"),
         "action": action,
+        "lid": float(lid) * 60 if lid not in ("", "off") else None,
         "dry_run": sec.getboolean("dry_run"),
     }
 
@@ -321,6 +498,18 @@ def set_lock_minutes(path, value):
         print(f"On the lock screen: {action} after {fmt(float(value) * 60)} without input.")
     else:
         print("On the lock screen: same time as when unlocked.")
+
+
+def set_lid_minutes(path, value):
+    save_setting(path, "lid_minutes", value or "off")
+    action = load_config(path)["action"]
+    if value:
+        print(f"Lid closed: {action} after {fmt(float(value) * 60)}.")
+    else:
+        print("Lid closed: left to the system.")
+
+
+def apply_settings():
     if run(["systemctl", "--user", "is-active", "idle-shutdown"]) != "active":
         print("Saved. The service isn't running; start it with: "
               "systemctl --user start idle-shutdown")
@@ -349,13 +538,21 @@ def main():
     ap.add_argument("--lock-minutes", type=minutes_or_off, metavar="MINUTES",
                     help="save how long the locked screen may be idle, and apply it now; "
                          "'off' = same as unlocked")
+    ap.add_argument("--lid-minutes", type=minutes_or_off, metavar="MINUTES",
+                    help="save how long the lid may stay closed, and apply it now; "
+                         "'off' = leave the lid to the system")
+    ap.add_argument("--lid-seconds", type=float, help="override lid_minutes (testing)")
     ap.add_argument("--lock-seconds", type=float, help="override lock_idle_minutes (testing)")
     ap.add_argument("--status", action="store_true",
                     help="print current idle time / inhibitor state and exit")
     args = ap.parse_args()
 
-    if args.lock_minutes is not None:
-        set_lock_minutes(args.config, args.lock_minutes)
+    if args.lock_minutes is not None or args.lid_minutes is not None:
+        if args.lock_minutes is not None:
+            set_lock_minutes(args.config, args.lock_minutes)
+        if args.lid_minutes is not None:
+            set_lid_minutes(args.config, args.lid_minutes)
+        apply_settings()
         return
 
     cfg = load_config(args.config)
@@ -367,6 +564,8 @@ def main():
         cfg["dry_run"] = True
     if args.lock_seconds is not None:
         cfg["lock_idle"] = args.lock_seconds
+    if args.lid_seconds is not None:
+        cfg["lid"] = args.lid_seconds
     action = cfg["action"]
 
     if args.status:
@@ -381,6 +580,10 @@ def main():
         print(f"limit       : {fmt(cfg['idle'])} (warning {fmt(warning_time(cfg['warn'], cfg['idle']))} before)")
         shown = "same limit" if lock is None else f"{fmt(lock)}, warning {fmt(warning_time(cfg['warn'], lock))} before"
         print(f"lock screen : {shown} (locked now: {locked})")
+        closed, docked = lid_state()
+        shown = {True: "closed", False: "open", None: "unknown"}[closed]
+        print(f"lid         : {'left to the system' if cfg['lid'] is None else action + ' after ' + fmt(cfg['lid']) + ' closed'} "
+              f"(now: {shown}{', external monitor or dock' if docked else ''})")
         print(f"inhibited   : {idle_inhibited() or 'no'}")
         print(f"can {action:<8}: {can_do(action)}")
         return
@@ -394,6 +597,10 @@ def main():
         log(f"WARNING: {action} needs a password here (another user logged in?); "
             "it will fail unattended.")
 
+    if cfg["lid"] is not None:
+        log(f"lid closed for {fmt(cfg['lid'])}: {action}, unless an external monitor or dock is connected")
+        threading.Thread(target=watch_lid, args=(action, cfg["lid"], cfg["dry_run"]), daemon=True).start()
+
     nid = 0          # id of the warning notification currently on screen
     warned_at = None # monotonic time the current warning first appeared
     fired = False    # action already attempted for this idle period
@@ -401,8 +608,18 @@ def main():
     fail_logged = False
     locked_since = None  # monotonic time the screen was first seen locked
     lock_unknown_logged = False
+    lid_until = None  # monotonic time the last lid countdown was seen running
 
     while True:
+        if lid_countdown.is_set():  # the lid has its own time; don't act before it is up
+            if nid:
+                close_notification(nid)
+                nid = 0
+            warned_at = None
+            fired = False
+            lid_until = time.monotonic()
+            time.sleep(1)
+            continue
         idle = idle_seconds()
         if idle is None:
             if not fail_logged:
@@ -411,6 +628,8 @@ def main():
             time.sleep(10)  # right after login the desktop may be too busy to answer
             continue
         fail_logged = False
+        if lid_until is not None:  # opening the lid starts the idle time again
+            idle = min(idle, time.monotonic() - lid_until)
 
         limit = cfg["idle"]
         longest_sleep = 60.0

@@ -34,6 +34,7 @@ echo
 echo "Idle Shutdown is running."
 echo "  Settings : $CONF_DIR/config.ini"
 echo "  Locked   : idle-shutdown --lock-minutes 5   (time on the lock screen; 'off' = same)"
+echo "  Lid      : idle-shutdown --lid-minutes 5    (time with the lid closed; 'off' = system default)"
 echo "  Status   : idle-shutdown --status"
 echo "  Log      : journalctl --user -u idle-shutdown -f"
 echo "  Pause    : systemctl --user stop idle-shutdown"

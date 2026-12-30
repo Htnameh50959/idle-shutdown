@@ -5,11 +5,12 @@ Turns the computer off when nobody has used it for **10 minutes**.
 - Shows a **warning notification 1 minute before** shutting down. Move the mouse or press a key to cancel.
 - **Doesn't shut down while you're watching a video** (or anything else that asks the system to stay awake, such as a presentation or `systemd-inhibit --what=idle`).
 - Can use a **different time on the lock screen**: `idle-shutdown --lock-minutes 5`.
+- **Closing the laptop's lid** turns it off too, after 10 minutes. Change it with `idle-shutdown --lid-minutes 5` ([details](#closing-the-lid)).
 - Works on GNOME (Wayland and X11) and GleamOS. On other X11 desktops it needs `xprintidle`.
 - Installs for your user only. No `sudo` and no extra packages are needed.
 
-> ⚠️ A shutdown closes every app **without saving**. The warning notification is the
-> only chance to stop it. Music players usually don't register an idle inhibitor, so
+> ⚠️ A shutdown closes every app **without saving**. When idle, the warning notification
+> is the only chance to stop it; closing the lid gives no warning. Music players usually don't register an idle inhibitor, so
 > **playing audio alone won't keep the computer on**. Videos in a browser normally do.
 
 ## Setup
@@ -72,6 +73,32 @@ idle-shutdown --lock-minutes off   # back to the same time as when unlocked
 It's saved and applied right away. The time counts from locking the screen, or from the last
 key press or mouse movement after that. The lock screen may hide the warning notification.
 
+## Closing the lid
+
+The computer shuts down with the lid open or closed, each with its own time:
+
+| Lid | Shuts down after | Warning | Change the time |
+|---|---|---|---|
+| Open | 10 minutes without keyboard or mouse input, also on the lock screen | 1 minute before | `idle_minutes` in the [settings](#settings) |
+| Closed | 10 minutes closed | none | `idle-shutdown --lid-minutes 5` |
+
+This is newer than the 1.1.0 download. Until the next release, [install from a clone](#install-from-a-clone).
+
+Open the lid before the time is up to cancel.
+Change the time in a terminal, as often as you like; it's saved and applied right away:
+
+```bash
+idle-shutdown --lid-minutes 5     # turn off after 5 minutes with the lid closed
+idle-shutdown --lid-minutes off   # leave the lid to the system (usually suspend)
+```
+
+- **The laptop stays on until then** instead of suspending, so give it air: not straight into a bag.
+- Only the lid's time counts while it's closed; the idle time starts again when you open it.
+- A playing video doesn't stop it, and you won't see a warning.
+- With an external monitor or dock connected, closing the lid does nothing.
+- It works while you're logged in. At the login screen the system's own setting applies.
+- If the shutdown is refused (another user is logged in, for example), the laptop suspends instead.
+
 ## Settings
 
 Edit `~/.config/idle-shutdown/config.ini`, then run `systemctl --user restart idle-shutdown`.
@@ -83,6 +110,7 @@ Edit `~/.config/idle-shutdown/config.ini`, then run `systemctl --user restart id
 | `warn_seconds`       | `60`       | How long the warning is shown before acting; at most half the limit |
 | `respect_inhibitors` | `true`     | Skip while an app blocks idle (video and so on)               |
 | `action`             | `poweroff` | `poweroff`, `suspend` or `hibernate`                          |
+| `lid_minutes`        | `10`       | Minutes the lid may stay closed before acting; `off` = leave it to the system |
 | `dry_run`            | `false`    | Only log and notify, never actually act                      |
 
 ## Everyday commands
@@ -127,10 +155,21 @@ Before acting, it checks for idle inhibitors in both GNOME's session
 manager and logind. It then calls logind's `PowerOff` with `interactive=false`, so it never
 gets stuck on a password prompt.
 
+For the lid, it holds a logind `handle-lid-switch` inhibitor, so the system doesn't suspend
+at once, and a `sleep` inhibitor (on GNOME also a session one) while the lid is closed. It watches logind's `LidClosed`.
+
 If another user is logged in at the same time, logind may need a password to power off.
 The service then logs an error and shows a notification instead of shutting down.
 
 ## What's new
+
+### Unreleased
+
+- Turns the computer off when the lid stays closed for 10 minutes: `idle-shutdown --lid-minutes 5`
+  changes the time, `off` leaves the lid to the system.
+
+Tested on GleamOS 1.2.4 in a virtual machine with a simulated lid. Not yet tested with a real laptop
+lid, on GNOME, or on other desktops such as KDE, which may suspend before the time is up.
 
 ### 1.1.0
 
