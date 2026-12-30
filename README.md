@@ -29,9 +29,18 @@ Turns the computer off when nobody has used it for **10 minutes**.
    cd idle-shutdown-1.1.0
    ./install.sh
    ```
-3. Check it with `idle-shutdown --status`. If the command isn't found, log out and back in once.
+3. Optional: use a different time on the lock screen, here 5 minutes:
 
-* **Change the time or action:** see [Settings](#settings).
+   ```bash
+   ~/.local/bin/idle-shutdown --lock-minutes 5
+   ```
+4. Check it with `~/.local/bin/idle-shutdown --status`. The short form `idle-shutdown` usually
+   works too, once you've logged out and back in.
+
+The steps are the same on GNOME and GleamOS. You can delete the download folder afterwards.
+
+
+* **Change the time or action:** see [Settings](#settings) and [Lock screen time](#lock-screen-time).
 * **Update:** unpack the newer version and run its `./install.sh`. Your settings stay.
 * **Remove:** `~/.local/share/idle-shutdown/uninstall.sh` (see [Uninstall](#uninstall))
 * **GleamOS** needs version 1.1.0 or newer; 1.0.0 never shuts down there.
@@ -44,6 +53,7 @@ There is no Windows version. Windows has its own setting for sleep: **Settings â
 ## Install from a clone
 
 ```bash
+git clone https://github.com/Htnameh50959/idle-shutdown.git
 cd idle-shutdown
 ./install.sh
 ```
@@ -100,7 +110,9 @@ Then leave the mouse and keyboard alone for 30 seconds.
 ```
 
 The installer puts that file there, so you can delete the download folder. If it's missing
-(installed with 1.0.0), run `./uninstall.sh` from the download folder instead.
+(installed with 1.0.0), run `./uninstall.sh` from the download folder, or download
+[uninstall.sh](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.1.0/uninstall.sh)
+and run `bash uninstall.sh`.
 
 ## How it works
 
@@ -109,9 +121,26 @@ It reads the idle time from GNOME's `org.gnome.Mutter.IdleMonitor`, from the Way
 `ext-idle-notify-v1` on GleamOS, and from `xprintidle` on other X11 desktops. With
 `ext-idle-notify-v1`, a playing video always counts as activity, even with
 `respect_inhibitors = false`. Whether the screen is locked comes from logind's `LockedHint`.
-GleamOS doesn't activate `graphical-session.target`, so an autostart entry starts the service there. Before acting, it checks for idle inhibitors in both GNOME's session
+GleamOS doesn't activate `graphical-session.target`, so an autostart entry starts the service there.
+
+Before acting, it checks for idle inhibitors in both GNOME's session
 manager and logind. It then calls logind's `PowerOff` with `interactive=false`, so it never
 gets stuck on a password prompt.
 
 If another user is logged in at the same time, logind may need a password to power off.
 The service then logs an error and shows a notification instead of shutting down.
+
+## What's new
+
+### 1.1.0
+
+- Works on GleamOS. 1.0.0 never shut down there and didn't start at login.
+- A separate time for the lock screen: `idle-shutdown --lock-minutes 5`.
+- The uninstaller stays on the computer, so the download folder can be deleted.
+- The warning is shown for at most half the idle time, so short times work properly.
+
+Tested on GleamOS 1.2.4 and GNOME 46. The lock screen time hasn't been tested on GNOME yet.
+
+### 1.0.0
+
+- First version, for GNOME, and X11 desktops with `xprintidle`.
