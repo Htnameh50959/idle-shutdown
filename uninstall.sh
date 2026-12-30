@@ -4,6 +4,7 @@ set -uo pipefail
 
 systemctl --user disable --now idle-shutdown.service 2>/dev/null
 rm -f "$HOME/.config/systemd/user/idle-shutdown.service"
+rm -f "$HOME/.config/autostart/idle-shutdown.desktop"
 systemctl --user daemon-reload
 rm -f "$HOME/.local/bin/idle-shutdown"
 rm -rf "$HOME/.local/share/idle-shutdown"

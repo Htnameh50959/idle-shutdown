@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Idle Shutdown
+Comment=Starts the service on desktops that don't activate graphical-session.target (GleamOS)
+Exec=systemctl --user start idle-shutdown.service
+NotShowIn=GNOME;
+NoDisplay=true

@@ -4,7 +4,8 @@ Turns the computer off when nobody has used it for **10 minutes**.
 
 - Shows a **warning notification 1 minute before** shutting down. Move the mouse or press a key to cancel.
 - **Doesn't shut down while you're watching a video** (or anything else that asks the system to stay awake, such as a presentation or `systemd-inhibit --what=idle`).
-- Works on GNOME (Wayland and X11). On other X11 desktops it needs `xprintidle`.
+- Can use a **different time on the lock screen**: `idle-shutdown --lock-minutes 5`.
+- Works on GNOME (Wayland and X11) and GleamOS. On other X11 desktops it needs `xprintidle`.
 - Installs for your user only. No `sudo` and no extra packages are needed.
 
 > ⚠️ A shutdown closes every app **without saving**. The warning notification is the
@@ -15,25 +16,26 @@ Turns the computer off when nobody has used it for **10 minutes**.
 
 | | Linux | Windows | Phone |
 |---|---|---|---|
-| Needs | systemd, Python 3, and GNOME (or another X11 desktop with `xprintidle`) | not available | not available |
-| Download | [idle-shutdown-1.0.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.0.0/idle-shutdown-1.0.0.tar.gz) | | |
+| Needs | systemd, Python 3, and GNOME or GleamOS (or another X11 desktop with `xprintidle`) | not available | not available |
+| Download | [idle-shutdown-1.1.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.1.0/idle-shutdown-1.1.0.tar.gz) | | |
 
 ### Linux
 
-1. Download **[idle-shutdown-1.0.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.0.0/idle-shutdown-1.0.0.tar.gz)**.
+1. Download **[idle-shutdown-1.1.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.1.0/idle-shutdown-1.1.0.tar.gz)**.
 2. Open a terminal in the folder it's in and run, without `sudo`:
 
    ```bash
-   tar xf idle-shutdown-1.0.0.tar.gz
-   cd idle-shutdown-1.0.0
+   tar xf idle-shutdown-1.1.0.tar.gz
+   cd idle-shutdown-1.1.0
    ./install.sh
    ```
 3. Check it with `idle-shutdown --status`. If the command isn't found, log out and back in once.
 
 * **Change the time or action:** see [Settings](#settings).
 * **Update:** unpack the newer version and run its `./install.sh`. Your settings stay.
-* **Remove:** `./uninstall.sh`
-* On Wayland desktops other than GNOME (GleamOS, KDE) it can't tell how long the computer was idle, so it never shuts down there.
+* **Remove:** `~/.local/share/idle-shutdown/uninstall.sh` (see [Uninstall](#uninstall))
+* **GleamOS** needs version 1.1.0 or newer; 1.0.0 never shuts down there.
+* Other Wayland desktops (KDE, Sway) should work if they offer `ext-idle-notify-v1`, but this is untested.
 
 ### Windows
 
@@ -48,6 +50,18 @@ cd idle-shutdown
 
 It starts right away, and again every time you log in.
 
+## Lock screen time
+
+Run this in a terminal to use a different time while the screen is locked:
+
+```bash
+idle-shutdown --lock-minutes 5     # turn off after 5 idle minutes on the lock screen
+idle-shutdown --lock-minutes off   # back to the same time as when unlocked
+```
+
+It's saved and applied right away. The time counts from locking the screen, or from the last
+key press or mouse movement after that. The lock screen may hide the warning notification.
+
 ## Settings
 
 Edit `~/.config/idle-shutdown/config.ini`, then run `systemctl --user restart idle-shutdown`.
@@ -55,7 +69,8 @@ Edit `~/.config/idle-shutdown/config.ini`, then run `systemctl --user restart id
 | Setting              | Default    | Meaning                                                      |
 |----------------------|------------|--------------------------------------------------------------|
 | `idle_minutes`       | `10`       | Minutes with no keyboard or mouse input before acting         |
-| `warn_seconds`       | `60`       | How long the warning is shown before acting                  |
+| `lock_idle_minutes`  | empty      | The same while the screen is locked; empty = `idle_minutes`  |
+| `warn_seconds`       | `60`       | How long the warning is shown before acting; at most half the limit |
 | `respect_inhibitors` | `true`     | Skip while an app blocks idle (video and so on)               |
 | `action`             | `poweroff` | `poweroff`, `suspend` or `hibernate`                          |
 | `dry_run`            | `false`    | Only log and notify, never actually act                      |
@@ -80,15 +95,21 @@ Then leave the mouse and keyboard alone for 30 seconds.
 ## Uninstall
 
 ```bash
-./uninstall.sh          # keep settings
-./uninstall.sh --purge  # delete settings too
+~/.local/share/idle-shutdown/uninstall.sh          # keep settings
+~/.local/share/idle-shutdown/uninstall.sh --purge  # delete settings too
 ```
+
+The installer puts that file there, so you can delete the download folder. If it's missing
+(installed with 1.0.0), run `./uninstall.sh` from the download folder instead.
 
 ## How it works
 
 A systemd **user** service (`idle-shutdown.service`) runs inside your graphical session.
-It reads the idle time from GNOME's `org.gnome.Mutter.IdleMonitor`, and uses `xprintidle` on
-other X11 desktops. Before acting, it checks for idle inhibitors in both GNOME's session
+It reads the idle time from GNOME's `org.gnome.Mutter.IdleMonitor`, from the Wayland protocol
+`ext-idle-notify-v1` on GleamOS, and from `xprintidle` on other X11 desktops. With
+`ext-idle-notify-v1`, a playing video always counts as activity, even with
+`respect_inhibitors = false`. Whether the screen is locked comes from logind's `LockedHint`.
+GleamOS doesn't activate `graphical-session.target`, so an autostart entry starts the service there. Before acting, it checks for idle inhibitors in both GNOME's session
 manager and logind. It then calls logind's `PowerOff` with `interactive=false`, so it never
 gets stuck on a password prompt.
 

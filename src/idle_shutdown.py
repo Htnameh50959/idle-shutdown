@@ -2,8 +2,8 @@
 """Idle Shutdown - power off the computer after it has been idle for a while.
 
 Runs as a systemd *user* service inside the graphical session.  It reads the
-idle time from GNOME (Mutter's IdleMonitor; xprintidle as a fallback on X11),
-shows a warning notification shortly before the limit, and powers off through
+idle time from GNOME (Mutter's IdleMonitor), from Wayland desktops that offer
+ext-idle-notify (GleamOS), or from xprintidle on X11.  It shows a warning notification shortly before the limit, and powers off through
 logind once the limit is reached.  Nothing happens while an app is blocking
 idle (a video playing, a presentation, `systemd-inhibit --what=idle ...`).
 """
@@ -13,14 +13,18 @@ import configparser
 import os
 import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 
 DEFAULT_CONFIG = os.path.expanduser("~/.config/idle-shutdown/config.ini")
 
 DEFAULTS = {
     "idle_minutes": "10",
+    "lock_idle_minutes": "",  # empty = same as idle_minutes
     "warn_seconds": "60",
     "respect_inhibitors": "true",
     "action": "poweroff",
@@ -57,8 +61,111 @@ def gdbus(bus, dest, path, method, *args):
 
 # ---------------------------------------------------------------- idle time
 
+class WaylandIdle:
+    """Idle time from the Wayland protocol ext-idle-notify-v1.
+
+    The compositor only says "idle now" and "active again", so this keeps one
+    connection open and notes the time of each.  It speaks the wire protocol
+    itself, so that no extra package is needed.  An app that inhibits idle
+    (a playing video) counts as activity here.
+    """
+
+    TIMEOUT = 5.0  # seconds without input before the compositor says "idle now"
+    REGISTRY, SYNC1, SEAT, NOTIFIER, NOTIFICATION, SYNC2 = range(2, 8)  # object ids
+
+    def __init__(self):
+        """Connect; raises OSError if this desktop can't tell us."""
+        path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""),
+                            os.environ.get("WAYLAND_DISPLAY") or "wayland-0")
+        self.buf = b""
+        self.globals = {}
+        self.idle_since = None  # time.monotonic() of the last input, None = active
+        self.alive = True
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(5)
+            self.sock.connect(path)
+            self._send(1, 1, struct.pack("=I", self.REGISTRY))
+            self._sync(self.SYNC1)
+            for iface in ("wl_seat", "ext_idle_notifier_v1"):
+                if iface not in self.globals:
+                    raise OSError(f"the desktop has no {iface}")
+            self._bind("wl_seat", self.SEAT)
+            self._bind("ext_idle_notifier_v1", self.NOTIFIER)
+            self._send(self.NOTIFIER, 1, struct.pack(
+                "=III", self.NOTIFICATION, int(self.TIMEOUT * 1000), self.SEAT))
+            self._sync(self.SYNC2)
+            self.sock.settimeout(None)
+        except OSError:
+            self.sock.close()
+            raise
+
+    def watch(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+        return self
+
+    def seconds(self):
+        since = self.idle_since
+        return 0.0 if since is None else time.monotonic() - since
+
+    def close(self):
+        self.sock.close()
+
+    def _send(self, obj, opcode, args):
+        self.sock.sendall(struct.pack("=II", obj, (8 + len(args)) << 16 | opcode) + args)
+
+    def _bind(self, iface, new_id):
+        name = iface.encode() + b"\0"
+        self._send(self.REGISTRY, 0, struct.pack("=II", self.globals[iface], len(name))
+                   + name.ljust((len(name) + 3) & ~3, b"\0") + struct.pack("=II", 1, new_id))
+
+    def _sync(self, callback):
+        """Wait until the compositor has handled everything sent so far."""
+        self._send(1, 0, struct.pack("=I", callback))
+        while self._event() != callback:
+            pass
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            data = self.sock.recv(4096)
+            if not data:
+                raise OSError("the desktop closed the connection")
+            self.buf += data
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _event(self):
+        """Handle one event; return the id of the object it was for."""
+        obj, word = struct.unpack("=II", self._read(8))
+        opcode, body = word & 0xFFFF, self._read((word >> 16) - 8)
+        if obj == 1 and opcode == 0:
+            raise OSError("the desktop reported a Wayland protocol error")
+        if obj == self.REGISTRY and opcode == 0:
+            name, size = struct.unpack_from("=II", body)
+            self.globals.setdefault(body[8:8 + size - 1].decode(), name)
+        elif obj == self.NOTIFICATION:
+            self.idle_since = time.monotonic() - self.TIMEOUT if opcode == 0 else None
+        return obj
+
+    def _loop(self):
+        try:
+            while True:
+                self._event()
+        except (OSError, struct.error) as e:
+            log(f"lost the connection to the desktop: {e}")
+        self.alive = False
+        self.close()
+
+
+wayland = None  # the WaylandIdle in use, if any
+
+
 def idle_seconds():
     """Seconds since the last keyboard/mouse/touch input, or None if unknown."""
+    global wayland
+    if wayland and wayland.alive:
+        return wayland.seconds()
+    wayland = None
     out = gdbus("session", "org.gnome.Mutter.IdleMonitor",
                 "/org/gnome/Mutter/IdleMonitor/Core",
                 "org.gnome.Mutter.IdleMonitor.GetIdletime")
@@ -66,11 +173,27 @@ def idle_seconds():
         m = re.search(r"(\d+),\)", out)  # "(uint64 6115,)" -> milliseconds
         if m:
             return int(m.group(1)) / 1000.0
+    if os.environ.get("WAYLAND_DISPLAY"):
+        # Not xprintidle here: through Xwayland it misses input to other windows.
+        try:
+            wayland = WaylandIdle().watch()
+        except OSError:
+            return None
+        return wayland.seconds()
     if shutil.which("xprintidle"):  # X11 sessions outside GNOME
         out = run(["xprintidle"])
         if out and out.isdigit():
             return int(out) / 1000.0
     return None
+
+
+def screen_locked():
+    """True or False, or None if logind can't say."""
+    session = run(["loginctl", "show-user", str(os.getuid()), "-p", "Display", "--value"])
+    if not session:
+        return None
+    hint = run(["loginctl", "show-session", session, "-p", "LockedHint", "--value"])
+    return {"yes": True, "no": False}.get(hint)
 
 
 # --------------------------------------------------------------- inhibitors
@@ -143,8 +266,11 @@ def load_config(path):
     action = sec.get("action").strip().lower()
     if action not in ACTIONS:
         sys.exit(f"config: action must be one of {', '.join(ACTIONS)}, got {action!r}")
+    idle = sec.getfloat("idle_minutes") * 60
+    lock = sec.get("lock_idle_minutes").strip()
     return {
-        "idle": sec.getfloat("idle_minutes") * 60,
+        "idle": idle,
+        "lock_idle": float(lock) * 60 if lock else None,
         "warn": sec.getfloat("warn_seconds"),
         "respect_inhibitors": sec.getboolean("respect_inhibitors"),
         "action": action,
@@ -152,9 +278,65 @@ def load_config(path):
     }
 
 
+def minutes_or_off(text):
+    if text.lower() == "off":
+        return ""
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not 0 < value < 1e6:  # also refuses "nan" and "inf"
+        raise argparse.ArgumentTypeError(f"give a number of minutes above 0, or 'off', not {text!r}")
+    return f"{value:g}"
+
+
+def save_setting(path, key, value):
+    """Set one setting in the config file, keeping its comments and other settings."""
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    new = f"{key} = {value}".rstrip()
+    for i, line in enumerate(lines):
+        if re.match(rf"\s*{key}\s*[=:]", line, re.I):
+            lines[i] = new
+            break
+    else:
+        header = next((i for i, line in enumerate(lines)
+                       if line.strip() == "[idle-shutdown]"), None)
+        if header is None:
+            lines.append("[idle-shutdown]")
+            header = len(lines) - 1
+        lines.insert(header + 1, new)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def set_lock_minutes(path, value):
+    save_setting(path, "lock_idle_minutes", value)
+    action = load_config(path)["action"]
+    if value:
+        print(f"On the lock screen: {action} after {fmt(float(value) * 60)} without input.")
+    else:
+        print("On the lock screen: same time as when unlocked.")
+    if run(["systemctl", "--user", "is-active", "idle-shutdown"]) != "active":
+        print("Saved. The service isn't running; start it with: "
+              "systemctl --user start idle-shutdown")
+    elif run(["systemctl", "--user", "restart", "idle-shutdown"]) is None:
+        sys.exit("Saved, but the service didn't restart. Run: "
+                 "systemctl --user restart idle-shutdown")
+
+
 def fmt(secs):
     secs = int(round(secs))
     return f"{secs // 60} min {secs % 60} s" if secs >= 60 else f"{secs} s"
+
+
+def warning_time(warn, limit):
+    """At most half the limit, so there is always a time without a warning to go back to."""
+    return max(0.0, min(warn, limit / 2))
 
 
 def main():
@@ -164,9 +346,17 @@ def main():
                     help="log what would happen instead of powering off")
     ap.add_argument("--idle-seconds", type=float, help="override idle_minutes (testing)")
     ap.add_argument("--warn-seconds", type=float, help="override warn_seconds")
+    ap.add_argument("--lock-minutes", type=minutes_or_off, metavar="MINUTES",
+                    help="save how long the locked screen may be idle, and apply it now; "
+                         "'off' = same as unlocked")
+    ap.add_argument("--lock-seconds", type=float, help="override lock_idle_minutes (testing)")
     ap.add_argument("--status", action="store_true",
                     help="print current idle time / inhibitor state and exit")
     args = ap.parse_args()
+
+    if args.lock_minutes is not None:
+        set_lock_minutes(args.config, args.lock_minutes)
+        return
 
     cfg = load_config(args.config)
     if args.idle_seconds is not None:
@@ -175,20 +365,30 @@ def main():
         cfg["warn"] = args.warn_seconds
     if args.dry_run:
         cfg["dry_run"] = True
-    cfg["warn"] = max(0.0, min(cfg["warn"], cfg["idle"]))
+    if args.lock_seconds is not None:
+        cfg["lock_idle"] = args.lock_seconds
     action = cfg["action"]
 
     if args.status:
         idle = idle_seconds()
-        print(f"idle time   : {fmt(idle) if idle is not None else 'unknown'}")
-        print(f"limit       : {fmt(cfg['idle'])} (warning {fmt(cfg['warn'])} before)")
+        # Wayland only reports idling as it happens, so a new connection has no past.
+        shown = "watched by the service" if wayland else fmt(idle) if idle is not None else "unknown"
+        lock = cfg["lock_idle"]
+        locked = {True: "yes", False: "no", None: "unknown"}[screen_locked()]
+        service = run(["systemctl", "--user", "show", "-p", "ActiveState", "--value", "idle-shutdown"])
+        print(f"service     : {service or 'unknown'}")
+        print(f"idle time   : {shown}")
+        print(f"limit       : {fmt(cfg['idle'])} (warning {fmt(warning_time(cfg['warn'], cfg['idle']))} before)")
+        shown = "same limit" if lock is None else f"{fmt(lock)}, warning {fmt(warning_time(cfg['warn'], lock))} before"
+        print(f"lock screen : {shown} (locked now: {locked})")
         print(f"inhibited   : {idle_inhibited() or 'no'}")
         print(f"can {action:<8}: {can_do(action)}")
         return
 
     allowed = can_do(action)
-    log(f"started: {action} after {fmt(cfg['idle'])} idle, warning {fmt(cfg['warn'])} "
-        f"before; respect_inhibitors={cfg['respect_inhibitors']}; dry_run={cfg['dry_run']}; "
+    log(f"started: {action} after {fmt(cfg['idle'])} idle "
+        f"({fmt(cfg['lock_idle']) if cfg['lock_idle'] is not None else 'same'} when locked), warning {fmt(cfg['warn'])} "
+        f"before (at most half the limit); respect_inhibitors={cfg['respect_inhibitors']}; dry_run={cfg['dry_run']}; "
         f"logind says can {action} = {allowed}")
     if allowed == "challenge":
         log(f"WARNING: {action} needs a password here (another user logged in?); "
@@ -199,18 +399,39 @@ def main():
     fired = False    # action already attempted for this idle period
     last_inhibit = None
     fail_logged = False
+    locked_since = None  # monotonic time the screen was first seen locked
+    lock_unknown_logged = False
 
     while True:
         idle = idle_seconds()
         if idle is None:
             if not fail_logged:
-                log("cannot read idle time (no GNOME/Mutter or xprintidle?); retrying")
+                log("cannot read idle time (no GNOME, ext-idle-notify or xprintidle?); retrying")
                 fail_logged = True
-            time.sleep(30)
+            time.sleep(10)  # right after login the desktop may be too busy to answer
             continue
         fail_logged = False
 
-        warn_at = cfg["idle"] - cfg["warn"]
+        limit = cfg["idle"]
+        longest_sleep = 60.0
+        if cfg["lock_idle"] is not None:
+            longest_sleep = 5.0  # notice soon that the screen was locked or unlocked
+            locked = screen_locked()
+            if locked is None and not lock_unknown_logged:
+                log("cannot tell whether the screen is locked; using the normal limit")
+                lock_unknown_logged = True
+            if locked:
+                if locked_since is None:
+                    locked_since = time.monotonic()
+                    log(f"screen locked: limit is now {fmt(cfg['lock_idle'])}")
+                limit = cfg["lock_idle"]
+                # Count from locking, so an automatic lock doesn't use up the time.
+                idle = min(idle, time.monotonic() - locked_since)
+            elif locked_since is not None:
+                locked_since = None
+                log(f"screen unlocked: limit is now {fmt(limit)}")
+        warn = warning_time(cfg["warn"], limit)
+        warn_at = limit - warn
 
         # Activity since the last check: reset everything.
         if idle < warn_at:
@@ -220,7 +441,7 @@ def main():
                 log("activity detected - shutdown cancelled")
             warned_at = None
             fired = False
-            time.sleep(min(max(warn_at - idle, 1.0), 60.0))
+            time.sleep(min(max(warn_at - idle, 1.0), longest_sleep))
             continue
 
         if fired:  # already tried; wait for the user to come back
@@ -244,7 +465,7 @@ def main():
         now = time.monotonic()
         if warned_at is None:
             warned_at = now
-        remaining = max(cfg["idle"] - idle, cfg["warn"] - (now - warned_at))
+        remaining = max(limit - idle, warn - (now - warned_at))
         if remaining > 0:
             verb = {"poweroff": "shut down", "suspend": "suspend",
                     "hibernate": "hibernate"}[action]
