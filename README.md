@@ -18,16 +18,16 @@ Turns the computer off when nobody has used it for **10 minutes**.
 | | Linux | Windows | Phone |
 |---|---|---|---|
 | Needs | systemd, Python 3, and GNOME or GleamOS (or another X11 desktop with `xprintidle`) | not available | not available |
-| Download | [idle-shutdown-1.2.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.2.0/idle-shutdown-1.2.0.tar.gz) | | |
+| Download | [idle-shutdown-1.3.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.3.0/idle-shutdown-1.3.0.tar.gz) | | |
 
 ### Linux
 
-1. Download **[idle-shutdown-1.2.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.2.0/idle-shutdown-1.2.0.tar.gz)**.
+1. Download **[idle-shutdown-1.3.0.tar.gz](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.3.0/idle-shutdown-1.3.0.tar.gz)**.
 2. Open a terminal in the folder it's in and run, without `sudo`:
 
    ```bash
-   tar xf idle-shutdown-1.2.0.tar.gz
-   cd idle-shutdown-1.2.0
+   tar xf idle-shutdown-1.3.0.tar.gz
+   cd idle-shutdown-1.3.0
    ./install.sh
    ```
 3. Optional: use a different time on the lock screen, here 5 minutes:
@@ -60,6 +60,16 @@ cd idle-shutdown
 ```
 
 It starts right away, and again every time you log in.
+
+## Settings window
+
+Open **Idle Shutdown** from your apps, or run `idle-shutdown-settings`. You can change every
+setting there, pause the service until the next login, and see whether an app is keeping the
+computer on. Changes apply when you press **Save**.
+
+This needs version 1.3.0 or newer, GTK 4, and
+libadwaita 1.4 or newer with their Python bindings (Ubuntu 24.04 has them). Without them
+everything else still works, and the installer leaves the window out. Tested on GNOME 46, not yet on GleamOS.
 
 ## Lock screen time
 
@@ -101,7 +111,7 @@ idle-shutdown --lid-minutes off   # leave the lid to the system (usually suspend
 
 ## Settings
 
-Edit `~/.config/idle-shutdown/config.ini`, then run `systemctl --user restart idle-shutdown`.
+Use the [settings window](#settings-window), or edit `~/.config/idle-shutdown/config.ini` and run `systemctl --user restart idle-shutdown`.
 
 | Setting              | Default    | Meaning                                                      |
 |----------------------|------------|--------------------------------------------------------------|
@@ -139,7 +149,7 @@ Then leave the mouse and keyboard alone for 30 seconds.
 
 The installer puts that file there, so you can delete the download folder. If it's missing
 (installed with 1.0.0), run `./uninstall.sh` from the download folder, or download
-[uninstall.sh](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.2.0/uninstall.sh)
+[uninstall.sh](https://github.com/Htnameh50959/idle-shutdown/releases/download/linux-v1.3.0/uninstall.sh)
 and run `bash uninstall.sh`.
 
 ## How it works
@@ -162,6 +172,12 @@ If another user is logged in at the same time, logind may need a password to pow
 The service then logs an error and shows a notification instead of shutting down.
 
 ## What's new
+
+### 1.3.0
+
+- A [settings window](#settings-window): open **Idle Shutdown** from your apps.
+
+Tested on GNOME 46. Not yet tested on GleamOS.
 
 ### 1.2.0
 
