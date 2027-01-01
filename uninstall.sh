@@ -6,7 +6,8 @@ systemctl --user disable --now idle-shutdown.service 2>/dev/null
 rm -f "$HOME/.config/systemd/user/idle-shutdown.service"
 rm -f "$HOME/.config/autostart/idle-shutdown.desktop"
 systemctl --user daemon-reload
-rm -f "$HOME/.local/bin/idle-shutdown"
+rm -f "$HOME/.local/bin/idle-shutdown" "$HOME/.local/bin/idle-shutdown-settings"
+rm -f "$HOME/.local/share/applications/io.github.htnameh50959.IdleShutdown.desktop"
 rm -rf "$HOME/.local/share/idle-shutdown"
 
 if [[ "${1:-}" == "--purge" ]]; then

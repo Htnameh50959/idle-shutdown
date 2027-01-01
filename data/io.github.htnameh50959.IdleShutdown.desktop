@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Idle Shutdown
+Comment=Choose when the computer turns itself off
+Exec=/usr/bin/python3 "@APP_DIR@/idle_shutdown_ui.py"
+Icon=system-shutdown
+Categories=Settings;
+Keywords=idle;shutdown;power;suspend;lid;lock;
+StartupNotify=true
