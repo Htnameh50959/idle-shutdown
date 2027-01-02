@@ -285,6 +285,14 @@ def desktop_handles_lid():
                for what, who in re.findall(r"\('([^']*)', '([^']*)'", out or ""))
 
 
+def battery_low():
+    """True if the battery is nearly empty, when the system may have to hibernate."""
+    out = gdbus("system", "org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice",
+                "org.freedesktop.DBus.Properties.Get", "org.freedesktop.UPower.Device", "WarningLevel")
+    m = re.search(r"<uint32 (\d+)>", out or "")
+    return bool(m) and int(m.group(1)) >= 3  # 3 = low, 4 = critical, 5 = action
+
+
 class Lock:
     """An inhibitor from logind (or GNOME's session manager), for as long as it is held."""
 
@@ -389,8 +397,9 @@ def release_all(locks):
 def watch_lid(action, limit, dry_run):
     """Run the action once the lid has been closed for limit seconds.  Never returns."""
     lid_lock = Lock("handle-lid-switch")  # logind must not suspend when the lid closes
-    awake = [Lock("sleep")]  # nor may the desktop, but only while the lid is closed
-    if "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "") and shutil.which("gnome-session-inhibit"):
+    awake = [Lock("sleep")]  # nor may the desktop, usually only while the lid is closed
+    gnome = "GNOME" in os.environ.get("XDG_CURRENT_DESKTOP", "")
+    if gnome and shutil.which("gnome-session-inhibit"):
         awake.append(Lock("suspend", gnome=True))  # GNOME's automatic suspend ignores logind's
     trigger, monitor = LidTrigger(limit), LidMonitor()
     while True:
@@ -423,7 +432,14 @@ def watch_lid(action, limit, dry_run):
                 lock.hold()
         elif trigger.armed:
             lid_lock.hold()
-            release_all(awake)
+            # GleamOS asks to suspend milliseconds after the lid closes, before a lock taken
+            # then could stop it, so there it has to be held beforehand.  That blocks the
+            # desktop's Sleep button too.  Not with another action: it would block our own.
+            if action == "poweroff" and not gnome and desktop_handles_lid() and not battery_low():
+                for lock in awake:
+                    lock.hold()
+            else:
+                release_all(awake)
         timeout = 30.0
         if closed and trigger.armed:  # Docked has no change signal, so look now and then
             left = limit if trigger.closed_at is None else trigger.closed_at + limit - time.monotonic()

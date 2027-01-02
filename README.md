@@ -106,6 +106,10 @@ idle-shutdown --lid-minutes off   # leave the lid to the system (usually suspend
 - Only the lid's time counts while it's closed; the idle time starts again when you open it.
 - A playing video doesn't stop it, and you won't see a warning.
 - With an external monitor or dock connected, closing the lid does nothing.
+- **On GleamOS (and other desktops that handle the lid themselves, except GNOME) the Sleep button doesn't work**
+  while this is on. GleamOS suspends the moment the lid closes, so sleep has to be blocked beforehand.
+  `idle-shutdown --lid-minutes off` brings it back. While the battery is low, sleep is allowed
+  again, so closing the lid suspends the laptop instead. The same goes for an `action` other than `poweroff`.
 - It works while you're logged in. At the login screen the system's own setting applies.
 - If the shutdown is refused (another user is logged in, for example), the laptop suspends instead.
 
@@ -166,12 +170,20 @@ manager and logind. It then calls logind's `PowerOff` with `interactive=false`, 
 gets stuck on a password prompt.
 
 For the lid, it holds a logind `handle-lid-switch` inhibitor, so the system doesn't suspend
-at once, and a `sleep` inhibitor (on GNOME also a session one) while the lid is closed. It watches logind's `LidClosed`.
+at once, and a `sleep` inhibitor (on GNOME also a session one) while the lid is closed. Where the desktop
+handles the lid itself, as on GleamOS, it holds the `sleep` one with the lid open too. It watches logind's `LidClosed`.
 
 If another user is logged in at the same time, logind may need a password to power off.
 The service then logs an error and shows a notification instead of shutting down.
 
 ## What's new
+
+### 1.3.1
+
+- Fixed on GleamOS: closing the lid suspended the laptop, so it never shut down. The Sleep button
+  [no longer works there](#closing-the-lid) while the lid's time is on.
+
+Tested on GleamOS 1.2.4 in a virtual machine with a simulated lid and built-in screen. Not yet tested on a real GleamOS laptop.
 
 ### 1.3.0
 
